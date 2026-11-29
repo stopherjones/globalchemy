@@ -42,16 +42,18 @@ import {
   Soup,
 } from 'lucide-react';
 import { ITEMS } from '../data/items';
-import { ItemCategory } from '../types/game';
+import { ItemDef } from '../types/game';
 
 interface ItemIconProps {
   itemId: string;
+  item?: ItemDef;
   size?: number;
   className?: string;
 }
 
-const CATEGORY_COLORS: Record<ItemCategory, string> = {
+const CATEGORY_COLORS: Record<string, string> = {
   element: 'bg-[#EEF2F6] text-[#1E3A5F] border-[#CBD5E1]',
+  base: 'bg-[#EEF2F6] text-[#1E3A5F] border-[#CBD5E1]',
   crop: 'bg-[#ECF3EC] text-[#14532D] border-[#C6DBC8]',
   import: 'bg-[#F5EFE6] text-[#92400E] border-[#E4D4BE]',
   mineral: 'bg-[#EAECEF] text-[#334155] border-[#CBD5E1]',
@@ -63,10 +65,10 @@ const CATEGORY_COLORS: Record<ItemCategory, string> = {
   curiosity: 'bg-[#F4ECEC] text-[#991B1B] border-[#E5CACA]',
 };
 
-export const ItemIcon: React.FC<ItemIconProps> = ({ itemId, size = 18, className = '' }) => {
-  const item = ITEMS[itemId];
-  const category = item?.category ?? 'material';
-  const colorClass = CATEGORY_COLORS[category];
+export const ItemIcon: React.FC<ItemIconProps> = ({ itemId, item: itemProp, size = 18, className = '' }) => {
+  const item = itemProp ?? ITEMS[itemId];
+  const categoryKey = String(item?.category ?? 'material').toLowerCase();
+  const colorClass = CATEGORY_COLORS[categoryKey] ?? CATEGORY_COLORS.material;
 
   const renderGlyph = () => {
     switch (itemId) {

@@ -1,42 +1,53 @@
 import React from 'react';
 import { Award, CheckCircle2, Circle, Ticket, MapPin } from 'lucide-react';
-import { CITIES, CITIES_BY_ID } from '../data/cities';
-import { GameState } from '../types/game';
-import { evaluateObjective } from '../utils/economy';
+import { GameCatalog, GameState } from '../types/game';
+import { evaluateObjective, getCityById } from '../utils/economy';
 
 interface ObjectivesPanelProps {
+  catalog: GameCatalog;
   gameState: GameState;
   onCompleteObjective: (cityId: string) => void;
   onFocusCity: (cityId: string) => void;
 }
 
 export const ObjectivesPanel: React.FC<ObjectivesPanelProps> = ({
+  catalog,
   gameState,
   onCompleteObjective,
   onFocusCity,
 }) => {
-  const currentCity = CITIES_BY_ID[gameState.currentCityId];
-  const currentDone = gameState.completedObjectives.includes(currentCity.objective.id);
-  const currentEval = evaluateObjective(currentCity.objective, gameState.inventory);
+  const currentCity = getCityById(catalog.cities, gameState.currentCityId) ?? catalog.cities[0];
 
-  const earnedPerks = CITIES.filter(
-    (c) => gameState.completedObjectives.includes(c.objective.id) && c.objective.passEffect
-  ).map((c) => ({
-    cityName: c.name,
-    rewardTitle: c.objective.rewardTitle,
-    rewardDescription: c.objective.rewardDescription,
-  }));
+  if (!currentCity) {
+    return (
+      <div className="bg-white border border-[#DDD8CE] rounded-xl p-6 text-xs text-[#6B675E]">
+        No locations configured. Add a location in the Admin tab.
+      </div>
+    );
+  }
+
+  const currentDone = gameState.completedObjectives.includes(currentCity.objective.id);
+  const currentEval = evaluateObjective(currentCity.objective, gameState.inventory, catalog.items);
+
+  const earnedPerks = catalog.cities
+    .filter(
+      (c) => gameState.completedObjectives.includes(c.objective.id) && c.objective.passEffect
+    )
+    .map((c) => ({
+      cityName: c.name,
+      rewardTitle: c.objective.rewardTitle,
+      rewardDescription: c.objective.rewardDescription,
+    }));
 
   return (
     <div className="flex flex-col gap-4 h-full">
-      {/* Current City Objective */}
       <div className="bg-white border border-[#DDD8CE] rounded-xl p-4">
         <div className="flex items-center justify-between gap-2 text-xs text-[#6B675E] mb-1">
           <span className="inline-flex items-center gap-1 font-medium text-[#14532D]">
             <MapPin size={13} /> {currentCity.name} Commission
           </span>
           <span className="font-mono-num">
-            {gameState.completedObjectives.length}/{CITIES.length} Complete
+            {gameState.completedObjectives.length}/{catalog.cities.length} Complete
           </span>
         </div>
 
@@ -46,27 +57,33 @@ export const ObjectivesPanel: React.FC<ObjectivesPanelProps> = ({
         </p>
 
         <div className="mt-3 pt-3 border-t border-[#ECEAE3] space-y-2">
-          {currentEval.rows.map((row, idx) => (
-            <div key={idx} className="flex items-center justify-between gap-2 text-xs">
-              <div className="flex items-center gap-2 min-w-0">
-                {currentDone || row.satisfied ? (
-                  <CheckCircle2 size={15} className="text-[#14532D] shrink-0" />
-                ) : (
-                  <Circle size={15} className="text-[#A8A29E] shrink-0" />
-                )}
-                <span
-                  className={`truncate ${
-                    currentDone || row.satisfied ? 'text-[#1C1B18] font-medium' : 'text-[#57534E]'
-                  }`}
-                >
-                  {row.requirement.label}
+          {currentEval.rows.length === 0 ? (
+            <p className="text-xs text-[#6B675E]">No requirements configured for this objective.</p>
+          ) : (
+            currentEval.rows.map((row, idx) => (
+              <div key={idx} className="flex items-center justify-between gap-2 text-xs">
+                <div className="flex items-center gap-2 min-w-0">
+                  {currentDone || row.satisfied ? (
+                    <CheckCircle2 size={15} className="text-[#14532D] shrink-0" />
+                  ) : (
+                    <Circle size={15} className="text-[#A8A29E] shrink-0" />
+                  )}
+                  <span
+                    className={`truncate ${
+                      currentDone || row.satisfied
+                        ? 'text-[#1C1B18] font-medium'
+                        : 'text-[#57534E]'
+                    }`}
+                  >
+                    {row.requirement.label}
+                  </span>
+                </div>
+                <span className="font-mono-num text-xs text-[#6B675E] shrink-0">
+                  {currentDone ? `${row.target}/${row.target}` : `${row.current}/${row.target}`}
                 </span>
               </div>
-              <span className="font-mono-num text-xs text-[#6B675E] shrink-0">
-                {currentDone ? `${row.target}/${row.target}` : `${row.current}/${row.target}`}
-              </span>
-            </div>
-          ))}
+            ))
+          )}
         </div>
 
         <div className="mt-4 pt-3 border-t border-[#ECEAE3] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -128,17 +145,17 @@ export const ObjectivesPanel: React.FC<ObjectivesPanelProps> = ({
         )}
       </div>
 
-      {/* All British Town Commissions */}
+      {/* All Town Commissions */}
       <div className="bg-white border border-[#DDD8CE] rounded-xl p-4 flex-1 flex flex-col min-h-[200px]">
         <div className="flex items-center gap-2 mb-2.5">
           <Award size={15} className="text-[#14532D]" />
-          <h3 className="text-sm font-bold text-[#1C1B18]">All UK Town Objectives</h3>
+          <h3 className="text-sm font-bold text-[#1C1B18]">All Town Objectives</h3>
         </div>
 
         <div className="divide-y divide-[#EFECE4] overflow-y-auto max-h-[260px] pr-1">
-          {CITIES.map((city) => {
+          {catalog.cities.map((city) => {
             const done = gameState.completedObjectives.includes(city.objective.id);
-            const ev = evaluateObjective(city.objective, gameState.inventory);
+            const ev = evaluateObjective(city.objective, gameState.inventory, catalog.items);
             const isHere = city.id === gameState.currentCityId;
 
             return (
@@ -155,7 +172,7 @@ export const ObjectivesPanel: React.FC<ObjectivesPanelProps> = ({
                     <span className="text-[#57534E] truncate">{city.objective.title}</span>
                   </div>
                   <div className="text-[11px] text-[#6B675E] truncate mt-0.5">
-                    {city.objective.requirements.map((r) => r.label).join(' · ')}
+                    {city.objective.requirements.map((r) => r.label).join(' · ') || 'No requirements'}
                   </div>
                 </div>
 

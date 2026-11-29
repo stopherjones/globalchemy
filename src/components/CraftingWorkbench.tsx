@@ -1,12 +1,11 @@
 import React, { useMemo, useState } from 'react';
 import { Factory, Plus, RotateCcw, Search, Sparkles, X, CheckCircle2, AlertCircle } from 'lucide-react';
-import { CITIES_BY_ID } from '../data/cities';
-import { ITEMS, UNIVERSAL_ELEMENT_IDS } from '../data/items';
-import { FACTORY_RECIPES } from '../data/recipes';
-import { CraftFeedback, FactoryRecipeDef, GameState } from '../types/game';
+import { CraftFeedback, FactoryRecipeDef, GameCatalog, GameState } from '../types/game';
+import { getCityById } from '../utils/economy';
 import { ItemIcon } from './ItemIcon';
 
 interface CraftingWorkbenchProps {
+  catalog: GameCatalog;
   gameState: GameState;
   slotA: string | null;
   slotB: string | null;
@@ -24,6 +23,7 @@ interface CraftingWorkbenchProps {
 type FilterMode = 'all' | 'elements' | 'raw' | 'crafted';
 
 export const CraftingWorkbench: React.FC<CraftingWorkbenchProps> = ({
+  catalog,
   gameState,
   slotA,
   slotB,
@@ -41,40 +41,45 @@ export const CraftingWorkbench: React.FC<CraftingWorkbenchProps> = ({
   const [search, setSearch] = useState('');
   const [dragOverTarget, setDragOverTarget] = useState<'A' | 'B' | 'crucible' | null>(null);
 
-  const currentCity = CITIES_BY_ID[gameState.currentCityId];
-  const hasFactoryHere = Boolean(gameState.factoriesPlaced[currentCity.id]);
+  const currentCity = getCityById(catalog.cities, gameState.currentCityId) ?? catalog.cities[0];
+  const hasFactoryHere = currentCity ? Boolean(gameState.factoriesPlaced[currentCity.id]) : false;
   const ownedFactories = gameState.inventory['factory'] ?? 0;
 
   const cityFactoryRecipes = useMemo(() => {
-    return FACTORY_RECIPES.filter(
+    if (!currentCity) return [];
+    return catalog.factoryRecipes.filter(
       (fr) => Array.isArray(fr.cityIds) && fr.cityIds.includes(currentCity.id)
     );
-  }, [currentCity.id]);
+  }, [catalog.factoryRecipes, currentCity]);
 
   const availableItems = useMemo(() => {
+    const universalIds = Object.values(catalog.items)
+      .filter((it) => it.unlimited)
+      .map((it) => it.id);
     const ownedIds = Object.keys(gameState.inventory).filter(
-      (id) => (gameState.inventory[id] ?? 0) > 0 && ITEMS[id]
+      (id) => (gameState.inventory[id] ?? 0) > 0 && catalog.items[id]
     );
-    const mergedIds = Array.from(new Set([...UNIVERSAL_ELEMENT_IDS, ...ownedIds]));
+    const mergedIds = Array.from(new Set([...universalIds, ...ownedIds]));
 
     return mergedIds
-      .map((id) => ITEMS[id])
+      .map((id) => catalog.items[id])
       .filter((item) => {
         if (!item) return false;
+        const cat = String(item.category).toLowerCase();
         if (search.trim()) {
           const q = search.toLowerCase();
-          if (!item.name.toLowerCase().includes(q) && !item.category.toLowerCase().includes(q)) {
+          if (!item.name.toLowerCase().includes(q) && !cat.includes(q)) {
             return false;
           }
         }
         if (filter === 'elements') {
-          return item.category === 'element';
+          return cat === 'element' || cat === 'base' || Boolean(item.unlimited);
         }
         if (filter === 'raw') {
-          return ['crop', 'import', 'mineral', 'material'].includes(item.category);
+          return ['crop', 'import', 'mineral', 'material', 'location-specific'].includes(cat);
         }
         if (filter === 'crafted') {
-          return ['tool', 'food', 'beverage', 'textile', 'curiosity'].includes(item.category);
+          return ['tool', 'food', 'beverage', 'textile', 'curiosity', 'crafted'].includes(cat);
         }
         return true;
       })
@@ -83,7 +88,7 @@ export const CraftingWorkbench: React.FC<CraftingWorkbenchProps> = ({
         if (!a.unlimited && b.unlimited) return 1;
         return a.name.localeCompare(b.name);
       });
-  }, [gameState.inventory, filter, search]);
+  }, [catalog.items, gameState.inventory, filter, search]);
 
   const handleDragStart = (e: React.DragEvent, itemId: string) => {
     e.dataTransfer.setData('text/plain', itemId);
@@ -94,7 +99,7 @@ export const CraftingWorkbench: React.FC<CraftingWorkbenchProps> = ({
     e.preventDefault();
     setDragOverTarget(null);
     const itemId = e.dataTransfer.getData('text/plain');
-    if (!itemId || !ITEMS[itemId]) return;
+    if (!itemId || !catalog.items[itemId]) return;
 
     if (target === 'A') {
       onSetSlotA(itemId);
@@ -130,12 +135,12 @@ export const CraftingWorkbench: React.FC<CraftingWorkbenchProps> = ({
             </p>
           </div>
           <div className="flex items-center gap-2 shrink-0">
-            {lastCraftPair && (
+            {lastCraftPair && catalog.items[lastCraftPair[0]] && catalog.items[lastCraftPair[1]] && (
               <button
                 type="button"
                 onClick={onRepeatLast}
                 className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[#DDD8CE] bg-[#F7F6F2] hover:bg-[#ECEAE3] text-xs font-medium text-[#1C1B18] whitespace-nowrap cursor-pointer transition-colors"
-                title={`Repeat ${ITEMS[lastCraftPair[0]]?.name} + ${ITEMS[lastCraftPair[1]]?.name}`}
+                title={`Repeat ${catalog.items[lastCraftPair[0]]?.name} + ${catalog.items[lastCraftPair[1]]?.name}`}
               >
                 <RotateCcw size={12} />
                 Repeat
@@ -156,7 +161,6 @@ export const CraftingWorkbench: React.FC<CraftingWorkbenchProps> = ({
 
         {/* Two Slots */}
         <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-3">
-          {/* Slot A */}
           <div
             onDragOver={(e) => {
               e.preventDefault();
@@ -176,17 +180,17 @@ export const CraftingWorkbench: React.FC<CraftingWorkbenchProps> = ({
                 : 'border-[#CFC9BC] bg-[#FAF9F6]'
             }`}
           >
-            {slotA && ITEMS[slotA] ? (
+            {slotA && catalog.items[slotA] ? (
               <button
                 type="button"
                 onClick={() => onSetSlotA(null)}
                 className="w-full flex items-center gap-2.5 text-left cursor-pointer group"
                 title="Click to remove"
               >
-                <ItemIcon itemId={slotA} size={18} />
+                <ItemIcon itemId={slotA} item={catalog.items[slotA]} size={18} />
                 <div className="min-w-0 flex-1">
                   <div className="text-xs font-semibold text-[#1C1B18] truncate">
-                    {ITEMS[slotA].name}
+                    {catalog.items[slotA].name}
                   </div>
                   <div className="text-[11px] text-[#6B675E]">Click to clear</div>
                 </div>
@@ -200,7 +204,6 @@ export const CraftingWorkbench: React.FC<CraftingWorkbenchProps> = ({
             <Plus size={14} />
           </div>
 
-          {/* Slot B */}
           <div
             onDragOver={(e) => {
               e.preventDefault();
@@ -220,17 +223,17 @@ export const CraftingWorkbench: React.FC<CraftingWorkbenchProps> = ({
                 : 'border-[#CFC9BC] bg-[#FAF9F6]'
             }`}
           >
-            {slotB && ITEMS[slotB] ? (
+            {slotB && catalog.items[slotB] ? (
               <button
                 type="button"
                 onClick={() => onSetSlotB(null)}
                 className="w-full flex items-center gap-2.5 text-left cursor-pointer"
                 title="Click to remove"
               >
-                <ItemIcon itemId={slotB} size={18} />
+                <ItemIcon itemId={slotB} item={catalog.items[slotB]} size={18} />
                 <div className="min-w-0 flex-1">
                   <div className="text-xs font-semibold text-[#1C1B18] truncate">
-                    {ITEMS[slotB].name}
+                    {catalog.items[slotB].name}
                   </div>
                   <div className="text-[11px] text-[#6B675E]">Click to clear</div>
                 </div>
@@ -255,7 +258,11 @@ export const CraftingWorkbench: React.FC<CraftingWorkbenchProps> = ({
             }`}
           >
             {feedback.resultItemId ? (
-              <ItemIcon itemId={feedback.resultItemId} size={16} />
+              <ItemIcon
+                itemId={feedback.resultItemId}
+                item={catalog.items[feedback.resultItemId]}
+                size={16}
+              />
             ) : feedback.status === 'no_match' || feedback.status === 'insufficient' ? (
               <AlertCircle size={16} className="shrink-0" />
             ) : (
@@ -275,67 +282,69 @@ export const CraftingWorkbench: React.FC<CraftingWorkbenchProps> = ({
       </div>
 
       {/* Regional Factory Strip */}
-      <div className="bg-white border border-[#DDD8CE] rounded-xl p-4">
-        <div className="flex items-start justify-between gap-3">
-          <div className="min-w-0">
-            <div className="flex items-center gap-2 text-xs text-[#57534E]">
-              <Factory size={14} className="text-[#14532D] shrink-0" />
-              <span className="font-semibold text-[#1C1B18]">{currentCity.factoryTitle}</span>
-              <span aria-hidden="true">·</span>
-              <span>{hasFactoryHere ? 'Active' : 'Not Built'}</span>
+      {currentCity && (
+        <div className="bg-white border border-[#DDD8CE] rounded-xl p-4">
+          <div className="flex items-start justify-between gap-3">
+            <div className="min-w-0">
+              <div className="flex items-center gap-2 text-xs text-[#57534E]">
+                <Factory size={14} className="text-[#14532D] shrink-0" />
+                <span className="font-semibold text-[#1C1B18]">{currentCity.factoryTitle}</span>
+                <span aria-hidden="true">·</span>
+                <span>{hasFactoryHere ? 'Active' : 'Not Built'}</span>
+              </div>
+              <p className="text-xs text-[#6B675E] mt-1">{currentCity.factoryDescription}</p>
             </div>
-            <p className="text-xs text-[#6B675E] mt-1">{currentCity.factoryDescription}</p>
+
+            {!hasFactoryHere && (
+              <button
+                type="button"
+                onClick={onPlaceFactory}
+                disabled={ownedFactories < 1}
+                className={`px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                  ownedFactories >= 1
+                    ? 'bg-[#14532D] text-white hover:bg-[#0F3F22]'
+                    : 'bg-[#ECEAE3] text-[#78716C] cursor-not-allowed'
+                }`}
+                title={
+                  ownedFactories >= 1
+                    ? `Deploy your Factory in ${currentCity.name}`
+                    : 'Craft a Factory first: Building + Craftsman Tools'
+                }
+              >
+                {ownedFactories >= 1 ? `Place Factory (${ownedFactories})` : 'Need Factory'}
+              </button>
+            )}
           </div>
 
-          {!hasFactoryHere && (
-            <button
-              type="button"
-              onClick={onPlaceFactory}
-              disabled={ownedFactories < 1}
-              className={`px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
-                ownedFactories >= 1
-                  ? 'bg-[#14532D] text-white hover:bg-[#0F3F22]'
-                  : 'bg-[#ECEAE3] text-[#78716C] cursor-not-allowed'
-              }`}
-              title={
-                ownedFactories >= 1
-                  ? `Deploy your Factory in ${currentCity.name}`
-                  : 'Craft a Factory first: Building + Craftsman Tools'
-              }
-            >
-              {ownedFactories >= 1 ? `Place Factory (${ownedFactories})` : 'Need Factory'}
-            </button>
+          {hasFactoryHere && cityFactoryRecipes.length > 0 && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 mt-3 pt-3 border-t border-[#ECEAE3]">
+              {cityFactoryRecipes.map((fr) => {
+                const ready = canRunFactoryRecipe(fr);
+                return (
+                  <button
+                    key={fr.id}
+                    type="button"
+                    onClick={() => onRunFactoryRecipe(fr)}
+                    disabled={!ready}
+                    className={`flex items-center gap-2.5 p-2 rounded-lg border text-left transition-colors ${
+                      ready
+                        ? 'border-[#C6DBC8] bg-[#F7FAF7] hover:bg-[#ECF3EC] cursor-pointer'
+                        : 'border-[#E6E2D8] bg-[#FAF9F6] opacity-65 cursor-not-allowed'
+                    }`}
+                  >
+                    <ItemIcon itemId={fr.result} item={catalog.items[fr.result]} size={15} />
+                    <div className="min-w-0 flex-1">
+                      <div className="text-xs font-semibold text-[#1C1B18] truncate">{fr.label}</div>
+                      <div className="text-[11px] text-[#6B675E] truncate">{fr.note}</div>
+                    </div>
+                    {ready && <CheckCircle2 size={14} className="text-[#14532D] shrink-0" />}
+                  </button>
+                );
+              })}
+            </div>
           )}
         </div>
-
-        {hasFactoryHere && cityFactoryRecipes.length > 0 && (
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 mt-3 pt-3 border-t border-[#ECEAE3]">
-            {cityFactoryRecipes.map((fr) => {
-              const ready = canRunFactoryRecipe(fr);
-              return (
-                <button
-                  key={fr.id}
-                  type="button"
-                  onClick={() => onRunFactoryRecipe(fr)}
-                  disabled={!ready}
-                  className={`flex items-center gap-2.5 p-2 rounded-lg border text-left transition-colors ${
-                    ready
-                      ? 'border-[#C6DBC8] bg-[#F7FAF7] hover:bg-[#ECF3EC] cursor-pointer'
-                      : 'border-[#E6E2D8] bg-[#FAF9F6] opacity-65 cursor-not-allowed'
-                  }`}
-                >
-                  <ItemIcon itemId={fr.result} size={15} />
-                  <div className="min-w-0 flex-1">
-                    <div className="text-xs font-semibold text-[#1C1B18] truncate">{fr.label}</div>
-                    <div className="text-[11px] text-[#6B675E] truncate">{fr.note}</div>
-                  </div>
-                  {ready && <CheckCircle2 size={14} className="text-[#14532D] shrink-0" />}
-                </button>
-              );
-            })}
-          </div>
-        )}
-      </div>
+      )}
 
       {/* Satchel & Elements Grid */}
       <div className="bg-white border border-[#DDD8CE] rounded-xl p-4 flex-1 flex flex-col min-h-[280px]">
@@ -394,7 +403,7 @@ export const CraftingWorkbench: React.FC<CraftingWorkbenchProps> = ({
                     : 'border-[#E6E2D8] bg-[#FAF9F6] hover:border-[#14532D]/60 hover:bg-white'
                 }`}
               >
-                <ItemIcon itemId={item.id} size={15} />
+                <ItemIcon itemId={item.id} item={item} size={15} />
                 <div className="min-w-0 flex-1">
                   <div className="text-xs font-semibold text-[#1C1B18] truncate">
                     {item.name}

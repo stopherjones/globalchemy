@@ -1,31 +1,40 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Volume2, VolumeX, Compass, Trophy, RotateCcw, Sparkles, X } from 'lucide-react';
-import { CITIES, CITIES_BY_ID } from './data/cities';
-import { ITEMS, TOTAL_DISCOVERABLE_COUNT, UNIVERSAL_ELEMENT_IDS } from './data/items';
-import { findRecipe } from './data/recipes';
-import { ActiveTab, CraftFeedback, FactoryRecipeDef, GameState } from './types/game';
-import { consumeObjectiveItems, evaluateObjective, getBuyPrice, getSellPrice, getTravelCost } from './utils/economy';
+import { Volume2, VolumeX, Trophy, RotateCcw, Sparkles, X } from 'lucide-react';
+import { ActiveTab, CraftFeedback, FactoryRecipeDef, GameCatalog, GameState } from './types/game';
+import { findRecipeInCatalog, loadCatalog, saveCatalog } from './utils/catalog';
+import {
+  consumeObjectiveItems,
+  evaluateObjective,
+  getBuyPrice,
+  getCityById,
+  getSellPrice,
+  getTravelCost,
+} from './utils/economy';
 import { soundFx } from './utils/sound';
 import { UkMap } from './components/UkMap';
 import { CraftingWorkbench } from './components/CraftingWorkbench';
 import { MarketPanel } from './components/MarketPanel';
 import { ObjectivesPanel } from './components/ObjectivesPanel';
 import { RecipeBookPanel } from './components/RecipeBookPanel';
+import { AdminPanel } from './components/AdminPanel';
 import { TitleMenu } from './components/TitleMenu';
 
 const STORAGE_KEY = 'albion_craft_save_v1';
 
-function createInitialState(): GameState {
-  const startCity = CITIES_BY_ID['london'];
+function createInitialState(catalog: GameCatalog): GameState {
+  const startCity = getCityById(catalog.cities, 'london') ?? catalog.cities[0];
+  const universalIds = Object.values(catalog.items)
+    .filter((i) => i.unlimited)
+    .map((i) => i.id);
   const startDiscovered = Array.from(
-    new Set([...UNIVERSAL_ELEMENT_IDS, ...startCity.regionalDiscovery])
-  );
+    new Set([...universalIds, ...(startCity?.regionalDiscovery ?? [])])
+  ).filter((id) => Boolean(catalog.items[id]));
 
   return {
     phase: 'PLAYING',
     money: 180,
-    currentCityId: 'london',
-    visitedCities: ['london'],
+    currentCityId: startCity?.id ?? 'london',
+    visitedCities: startCity ? [startCity.id] : [],
     discoveredItems: startDiscovered,
     discoveredRecipes: [],
     unlockedHints: [],
@@ -43,12 +52,12 @@ function createInitialState(): GameState {
   };
 }
 
-function loadSavedState(): GameState | null {
+function loadSavedState(catalog: GameCatalog): GameState | null {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as GameState;
-    if (!parsed || !parsed.currentCityId || !CITIES_BY_ID[parsed.currentCityId]) {
+    if (!parsed || !parsed.currentCityId || !getCityById(catalog.cities, parsed.currentCityId)) {
       return null;
     }
     return parsed;
@@ -58,13 +67,14 @@ function loadSavedState(): GameState | null {
 }
 
 export default function App() {
-  const [savedExists, setSavedExists] = useState<boolean>(() => Boolean(loadSavedState()));
+  const [catalog, setCatalog] = useState<GameCatalog>(() => loadCatalog());
+  const [savedExists, setSavedExists] = useState<boolean>(() => Boolean(loadSavedState(catalog)));
   const [gameState, setGameState] = useState<GameState>(() => {
-    const saved = loadSavedState();
+    const saved = loadSavedState(catalog);
     if (saved) {
       return { ...saved, phase: 'TITLE_MENU' };
     }
-    return { ...createInitialState(), phase: 'TITLE_MENU' };
+    return { ...createInitialState(catalog), phase: 'TITLE_MENU' };
   });
 
   const [activeTab, setActiveTab] = useState<ActiveTab>('workbench');
@@ -87,26 +97,74 @@ export default function App() {
     }
   }, [gameState]);
 
-  const currentCity = CITIES_BY_ID[gameState.currentCityId];
+  const handleUpdateCatalog = useCallback(
+    (nextCatalog: GameCatalog) => {
+      setCatalog(nextCatalog);
+      saveCatalog(nextCatalog);
+
+      // Keep game state valid if items/cities were edited or removed in Admin
+      setGameState((prev) => {
+        const fallbackCity = nextCatalog.cities[0]?.id ?? prev.currentCityId;
+        const nextCityId = getCityById(nextCatalog.cities, prev.currentCityId)
+          ? prev.currentCityId
+          : fallbackCity;
+
+        const nextInventory: Record<string, number> = {};
+        for (const [id, qty] of Object.entries(prev.inventory)) {
+          if (nextCatalog.items[id] && qty > 0) {
+            nextInventory[id] = qty;
+          }
+        }
+
+        const universalIds = Object.values(nextCatalog.items)
+          .filter((it) => it.unlimited)
+          .map((it) => it.id);
+        const nextDiscovered = Array.from(
+          new Set([
+            ...prev.discoveredItems.filter((id) => Boolean(nextCatalog.items[id])),
+            ...universalIds,
+          ])
+        );
+
+        return {
+          ...prev,
+          currentCityId: nextCityId,
+          visitedCities: prev.visitedCities.includes(nextCityId)
+            ? prev.visitedCities
+            : [...prev.visitedCities, nextCityId],
+          inventory: nextInventory,
+          discoveredItems: nextDiscovered,
+        };
+      });
+
+      if (!getCityById(nextCatalog.cities, selectedCityId)) {
+        setSelectedCityId(nextCatalog.cities[0]?.id ?? '');
+      }
+    },
+    [selectedCityId]
+  );
+
+  const currentCity = getCityById(catalog.cities, gameState.currentCityId) ?? catalog.cities[0];
+  const totalDiscoverableCount = Object.keys(catalog.items).length;
 
   const handleStartNewGame = () => {
-    const fresh = createInitialState();
+    const fresh = createInitialState(catalog);
     setGameState(fresh);
-    setSelectedCityId('london');
+    setSelectedCityId(fresh.currentCityId);
     setSlotA(null);
     setSlotB(null);
     setLastCraftPair(null);
     setFeedback(null);
     setActiveTab('workbench');
     setBannerNotice({
-      title: 'Journey Begins in London',
+      title: `Journey Begins in ${getCityById(catalog.cities, fresh.currentCityId)?.name ?? 'London'}`,
       body: 'Combine base elements on the Workbench, or travel to Ports and Farmlands to gather regional goods.',
     });
     soundFx.click(true);
   };
 
   const handleContinueGame = () => {
-    const saved = loadSavedState();
+    const saved = loadSavedState(catalog);
     if (saved) {
       setGameState({ ...saved, phase: 'PLAYING' });
       setSelectedCityId(saved.currentCityId);
@@ -118,11 +176,10 @@ export default function App() {
 
   const executeCraft = useCallback(
     (itemAId: string, itemBId: string) => {
-      const defA = ITEMS[itemAId];
-      const defB = ITEMS[itemBId];
+      const defA = catalog.items[itemAId];
+      const defB = catalog.items[itemBId];
       if (!defA || !defB) return;
 
-      // Verify inventory counts
       const haveA = defA.unlimited ? 999 : gameState.inventory[itemAId] ?? 0;
       const haveB = defB.unlimited ? 999 : gameState.inventory[itemBId] ?? 0;
       const needSame = itemAId === itemBId;
@@ -140,8 +197,8 @@ export default function App() {
         return;
       }
 
-      const recipe = findRecipe(itemAId, itemBId);
-      if (!recipe) {
+      const recipe = findRecipeInCatalog(catalog.recipes, itemAId, itemBId);
+      if (!recipe || !catalog.items[recipe.result]) {
         soundFx.fail(gameState.soundEnabled);
         setFeedback({
           status: 'no_match',
@@ -154,7 +211,7 @@ export default function App() {
         return;
       }
 
-      const resultItem = ITEMS[recipe.result];
+      const resultItem = catalog.items[recipe.result];
       const yieldCount = recipe.resultCount ?? 1;
 
       const aIsRecipeA = recipe.a === itemAId;
@@ -231,7 +288,14 @@ export default function App() {
         });
       }
     },
-    [gameState.inventory, gameState.discoveredItems, gameState.discoveredRecipes, gameState.soundEnabled]
+    [
+      catalog.items,
+      catalog.recipes,
+      gameState.inventory,
+      gameState.discoveredItems,
+      gameState.discoveredRecipes,
+      gameState.soundEnabled,
+    ]
   );
 
   const handlePickItem = (itemId: string) => {
@@ -241,9 +305,8 @@ export default function App() {
       return;
     }
     if (!slotB) {
-      // Check if clicking same non-unlimited item when qty is 1
-      const def = ITEMS[itemId];
-      if (slotA === itemId && !def.unlimited && (gameState.inventory[itemId] ?? 0) < 2) {
+      const def = catalog.items[itemId];
+      if (def && slotA === itemId && !def.unlimited && (gameState.inventory[itemId] ?? 0) < 2) {
         setFeedback({
           status: 'insufficient',
           title: `Only 1× ${def.name} in satchel`,
@@ -272,23 +335,27 @@ export default function App() {
 
   const handleTravel = (targetCityId: string) => {
     if (targetCityId === gameState.currentCityId) return;
-    const targetCity = CITIES_BY_ID[targetCityId];
+    const targetCity = getCityById(catalog.cities, targetCityId);
     if (!targetCity) return;
 
-    const { cost } = getTravelCost(gameState.currentCityId, targetCityId, gameState.activePerks);
+    const { cost } = getTravelCost(
+      catalog.cities,
+      gameState.currentCityId,
+      targetCityId,
+      gameState.activePerks
+    );
     if (gameState.money < cost) return;
 
     const firstVisit = !gameState.visitedCities.includes(targetCityId);
-    const newlyDiscovered = targetCity.regionalDiscovery.filter(
+    const validRegional = targetCity.regionalDiscovery.filter((id) => Boolean(catalog.items[id]));
+    const newlyDiscovered = validRegional.filter(
       (id) => !gameState.discoveredItems.includes(id)
     );
 
     soundFx.travel(gameState.soundEnabled);
 
     setGameState((prev) => {
-      const nextDiscovered = Array.from(
-        new Set([...prev.discoveredItems, ...targetCity.regionalDiscovery])
-      );
+      const nextDiscovered = Array.from(new Set([...prev.discoveredItems, ...validRegional]));
       return {
         ...prev,
         money: prev.money - cost,
@@ -308,13 +375,13 @@ export default function App() {
     setFeedback(null);
 
     if (firstVisit) {
-      const names = targetCity.regionalDiscovery.map((id) => ITEMS[id]?.name).join(', ');
+      const names = validRegional.map((id) => catalog.items[id]?.name).filter(Boolean).join(', ');
       setBannerNotice({
         title: `Arrived in ${targetCity.name} (${targetCity.region})`,
         body:
           newlyDiscovered.length > 0
             ? `Regional discoveries logged: ${names}. Check the Market to trade local goods.`
-            : `${targetCity.tagline}`,
+            : targetCity.tagline,
       });
     } else {
       setBannerNotice(null);
@@ -322,8 +389,8 @@ export default function App() {
   };
 
   const handlePlaceFactory = () => {
-    const city = CITIES_BY_ID[gameState.currentCityId];
-    if (gameState.factoriesPlaced[city.id] || (gameState.inventory['factory'] ?? 0) < 1) {
+    if (!currentCity) return;
+    if (gameState.factoriesPlaced[currentCity.id] || (gameState.inventory['factory'] ?? 0) < 1) {
       return;
     }
 
@@ -337,22 +404,22 @@ export default function App() {
         inventory: nextInv,
         factoriesPlaced: {
           ...prev.factoriesPlaced,
-          [city.id]: true,
+          [currentCity.id]: true,
         },
       };
     });
 
     setBannerNotice({
-      title: `${city.factoryTitle} Built`,
-      body: city.factoryDescription,
+      title: `${currentCity.factoryTitle} Built`,
+      body: currentCity.factoryDescription,
     });
   };
 
   const handleRunFactoryRecipe = (fr: FactoryRecipeDef) => {
     const canRun = fr.inputs.every((inp) => (gameState.inventory[inp.itemId] ?? 0) >= inp.count);
-    if (!canRun) return;
+    const resultItem = catalog.items[fr.result];
+    if (!canRun || !resultItem) return;
 
-    const resultItem = ITEMS[fr.result];
     const isNewItem = !gameState.discoveredItems.includes(fr.result);
 
     if (isNewItem) {
@@ -393,7 +460,8 @@ export default function App() {
   };
 
   const handleBuy = (itemId: string, qty: number) => {
-    const unitPrice = getBuyPrice(itemId, currentCity, gameState.activePerks);
+    if (!currentCity) return;
+    const unitPrice = getBuyPrice(itemId, currentCity, catalog.items, gameState.activePerks);
     if (unitPrice === null) return;
     const total = unitPrice * qty;
     if (gameState.money < total) return;
@@ -417,11 +485,12 @@ export default function App() {
   };
 
   const handleSell = (itemId: string, qty: number) => {
+    if (!currentCity) return;
     const owned = gameState.inventory[itemId] ?? 0;
     const actualQty = Math.min(owned, qty);
     if (actualQty <= 0) return;
 
-    const unitPrice = getSellPrice(itemId, currentCity, gameState.activePerks);
+    const unitPrice = getSellPrice(itemId, currentCity, catalog.items, gameState.activePerks);
     const total = unitPrice * actualQty;
 
     soundFx.coin(gameState.soundEnabled);
@@ -456,20 +525,20 @@ export default function App() {
   };
 
   const handleCompleteObjective = (cityId: string) => {
-    const city = CITIES_BY_ID[cityId];
+    const city = getCityById(catalog.cities, cityId);
     if (!city || cityId !== gameState.currentCityId) return;
     if (gameState.completedObjectives.includes(city.objective.id)) return;
 
-    const ev = evaluateObjective(city.objective, gameState.inventory);
+    const ev = evaluateObjective(city.objective, gameState.inventory, catalog.items);
     if (!ev.allSatisfied) return;
 
     soundFx.objectiveComplete(gameState.soundEnabled);
 
     const nextCompleted = [...gameState.completedObjectives, city.objective.id];
-    const allDone = nextCompleted.length >= CITIES.length;
+    const allDone = nextCompleted.length >= catalog.cities.length;
 
     setGameState((prev) => {
-      const nextInv = consumeObjectiveItems(city.objective, prev.inventory);
+      const nextInv = consumeObjectiveItems(city.objective, prev.inventory, catalog.items);
       const nextPerks = city.objective.passEffect
         ? Array.from(new Set([...prev.activePerks, city.objective.passEffect.id]))
         : prev.activePerks;
@@ -508,9 +577,10 @@ export default function App() {
   };
 
   const readyObjectiveHere = useMemo(() => {
+    if (!currentCity) return false;
     if (gameState.completedObjectives.includes(currentCity.objective.id)) return false;
-    return evaluateObjective(currentCity.objective, gameState.inventory).allSatisfied;
-  }, [currentCity, gameState.completedObjectives, gameState.inventory]);
+    return evaluateObjective(currentCity.objective, gameState.inventory, catalog.items).allSatisfied;
+  }, [currentCity, gameState.completedObjectives, gameState.inventory, catalog.items]);
 
   if (gameState.phase === 'TITLE_MENU') {
     return (
@@ -524,7 +594,7 @@ export default function App() {
 
   return (
     <div className="min-h-screen bg-[#F7F6F2] text-[#1C1B18] flex flex-col">
-      {/* Top Bar Contract: 3 zones (Brand wordmark — 4 concise single-line nav links — 1 primary action) */}
+      {/* Top Bar Contract: 3 zones (Brand wordmark — 5 concise single-line nav links — 1 primary action) */}
       <header className="bg-white border-b border-[#DDD8CE] px-4 sm:px-6 h-14 flex items-center justify-between gap-8 shrink-0">
         <button
           type="button"
@@ -544,6 +614,7 @@ export default function App() {
                 label: readyObjectiveHere ? 'Objectives (Ready)' : 'Objectives',
               },
               { id: 'recipes', label: 'Recipe Book' },
+              { id: 'admin', label: 'Admin' },
             ] as const
           ).map((tab) => {
             const active = activeTab === tab.id;
@@ -580,7 +651,7 @@ export default function App() {
       <div className="bg-[#FAF9F6] border-b border-[#E6E2D8] px-4 sm:px-6 py-2 flex flex-wrap items-center justify-between gap-3 text-xs">
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[#3F3D37]">
           <span>
-            Location: <strong className="text-[#1C1B18]">{currentCity.name}</strong>
+            Location: <strong className="text-[#1C1B18]">{currentCity?.name ?? '—'}</strong>
           </span>
           <span aria-hidden="true" className="text-[#B8B2A6]">·</span>
           <span>
@@ -591,14 +662,14 @@ export default function App() {
           <span>
             Discoveries:{' '}
             <strong className="font-mono-num text-[#1C1B18]">
-              {gameState.discoveredItems.length}/{TOTAL_DISCOVERABLE_COUNT}
+              {gameState.discoveredItems.length}/{totalDiscoverableCount}
             </strong>
           </span>
           <span aria-hidden="true" className="text-[#B8B2A6]">·</span>
           <span>
             Objectives:{' '}
             <strong className="font-mono-num text-[#1C1B18]">
-              {gameState.completedObjectives.length}/{CITIES.length}
+              {gameState.completedObjectives.length}/{catalog.cities.length}
             </strong>
           </span>
           {gameState.activePerks.length > 0 && (
@@ -624,7 +695,7 @@ export default function App() {
       </div>
 
       {/* Dismissible Arrival / Milestone Notice */}
-      {bannerNotice && (
+      {bannerNotice && activeTab !== 'admin' && (
         <div className="bg-[#FEF9EC] border-b border-[#E7CFA0] px-4 sm:px-6 py-2 flex items-center justify-between gap-3 text-xs text-[#78350F]">
           <div className="flex items-center gap-2 min-w-0">
             <Sparkles size={14} className="text-[#B45309] shrink-0" />
@@ -643,69 +714,78 @@ export default function App() {
         </div>
       )}
 
-      {/* Main Split Workspace */}
-      <main className="flex-1 max-w-[1440px] w-full mx-auto p-4 sm:p-5 grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
-        {/* Left: Interactive UK Map */}
-        <section className="lg:col-span-7 flex flex-col min-h-[480px] lg:min-h-[680px]">
-          <UkMap
-            gameState={gameState}
-            selectedCityId={selectedCityId}
-            onSelectCity={setSelectedCityId}
-            onTravel={handleTravel}
-          />
-        </section>
-
-        {/* Right: Active Game Panel */}
-        <section className="lg:col-span-5 flex flex-col min-h-[480px]">
-          {activeTab === 'workbench' && (
-            <CraftingWorkbench
+      {/* Main Content Area: Full-width Admin Catalogue OR Map + Game Panel split */}
+      {activeTab === 'admin' ? (
+        <main className="flex-1 w-full">
+          <AdminPanel catalog={catalog} onUpdateCatalog={handleUpdateCatalog} />
+        </main>
+      ) : (
+        <main className="flex-1 max-w-[1440px] w-full mx-auto p-4 sm:p-5 grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
+          <section className="lg:col-span-7 flex flex-col min-h-[480px] lg:min-h-[680px]">
+            <UkMap
+              catalog={catalog}
               gameState={gameState}
-              slotA={slotA}
-              slotB={slotB}
-              lastCraftPair={lastCraftPair}
-              feedback={feedback}
-              onSetSlotA={handleSetSlotA}
-              onSetSlotB={handleSetSlotB}
-              onPickItem={handlePickItem}
-              onClearSlots={() => {
-                setSlotA(null);
-                setSlotB(null);
-              }}
-              onRepeatLast={() => {
-                if (lastCraftPair) {
-                  executeCraft(lastCraftPair[0], lastCraftPair[1]);
-                }
-              }}
-              onPlaceFactory={handlePlaceFactory}
-              onRunFactoryRecipe={handleRunFactoryRecipe}
+              selectedCityId={selectedCityId}
+              onSelectCity={setSelectedCityId}
+              onTravel={handleTravel}
             />
-          )}
+          </section>
 
-          {activeTab === 'market' && (
-            <MarketPanel
-              gameState={gameState}
-              onBuy={handleBuy}
-              onSell={handleSell}
-              onOddJob={handleOddJob}
-            />
-          )}
+          <section className="lg:col-span-5 flex flex-col min-h-[480px]">
+            {activeTab === 'workbench' && (
+              <CraftingWorkbench
+                catalog={catalog}
+                gameState={gameState}
+                slotA={slotA}
+                slotB={slotB}
+                lastCraftPair={lastCraftPair}
+                feedback={feedback}
+                onSetSlotA={handleSetSlotA}
+                onSetSlotB={handleSetSlotB}
+                onPickItem={handlePickItem}
+                onClearSlots={() => {
+                  setSlotA(null);
+                  setSlotB(null);
+                }}
+                onRepeatLast={() => {
+                  if (lastCraftPair) {
+                    executeCraft(lastCraftPair[0], lastCraftPair[1]);
+                  }
+                }}
+                onPlaceFactory={handlePlaceFactory}
+                onRunFactoryRecipe={handleRunFactoryRecipe}
+              />
+            )}
 
-          {activeTab === 'objectives' && (
-            <ObjectivesPanel
-              gameState={gameState}
-              onCompleteObjective={handleCompleteObjective}
-              onFocusCity={handleFocusCityFromObjectives}
-            />
-          )}
+            {activeTab === 'market' && (
+              <MarketPanel
+                catalog={catalog}
+                gameState={gameState}
+                onBuy={handleBuy}
+                onSell={handleSell}
+                onOddJob={handleOddJob}
+              />
+            )}
 
-          {activeTab === 'recipes' && (
-            <RecipeBookPanel
-              gameState={gameState}
-              onLoadRecipeOnWorkbench={handleLoadRecipeOnWorkbench}
-            />
-          )}
-        </section>
-      </main>
+            {activeTab === 'objectives' && (
+              <ObjectivesPanel
+                catalog={catalog}
+                gameState={gameState}
+                onCompleteObjective={handleCompleteObjective}
+                onFocusCity={handleFocusCityFromObjectives}
+              />
+            )}
+
+            {activeTab === 'recipes' && (
+              <RecipeBookPanel
+                catalog={catalog}
+                gameState={gameState}
+                onLoadRecipeOnWorkbench={handleLoadRecipeOnWorkbench}
+              />
+            )}
+          </section>
+        </main>
+      )}
 
       {/* Grand Tour Victory Modal */}
       {gameState.phase === 'VICTORY' && (
@@ -713,12 +793,12 @@ export default function App() {
           <div className="bg-white border border-[#DDD8CE] rounded-2xl max-w-md w-full p-6 shadow-xl">
             <div className="flex items-center gap-2 text-xs font-semibold text-[#B45309] mb-1">
               <Trophy size={15} />
-              All 12 British Commissions Fulfilled
+              All {catalog.cities.length} Commissions Fulfilled
             </div>
             <h2 className="text-2xl font-bold text-[#1C1B18]">Grand Master of Albion Craft</h2>
             <p className="text-sm text-[#57534E] mt-2 leading-relaxed">
               You united Britain’s ports, farmlands, steelworks, and textile mills — completing
-              every regional objective from London to Edinburgh.
+              every regional objective across the atlas.
             </p>
 
             <div className="mt-4 pt-4 border-t border-[#ECEAE3] grid grid-cols-2 gap-3 text-xs">
@@ -731,7 +811,7 @@ export default function App() {
               <div>
                 <div className="text-[#6B675E]">Discoveries</div>
                 <div className="text-base font-bold font-mono-num text-[#1C1B18]">
-                  {gameState.discoveredItems.length}/{TOTAL_DISCOVERABLE_COUNT}
+                  {gameState.discoveredItems.length}/{totalDiscoverableCount}
                 </div>
               </div>
               <div>

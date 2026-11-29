@@ -1,10 +1,9 @@
 import React, { useMemo } from 'react';
 import { Coins, TrendingUp, TrendingDown, ShoppingBag, Briefcase } from 'lucide-react';
-import { CITIES_BY_ID } from '../data/cities';
-import { ITEMS } from '../data/items';
-import { GameState } from '../types/game';
+import { GameCatalog, GameState } from '../types/game';
 import {
   getBuyPrice,
+  getCityById,
   getMarketStockIds,
   getPriceBadge,
   getSellPrice,
@@ -13,6 +12,7 @@ import {
 import { ItemIcon } from './ItemIcon';
 
 interface MarketPanelProps {
+  catalog: GameCatalog;
   gameState: GameState;
   onBuy: (itemId: string, qty: number) => void;
   onSell: (itemId: string, qty: number) => void;
@@ -20,32 +20,47 @@ interface MarketPanelProps {
 }
 
 export const MarketPanel: React.FC<MarketPanelProps> = ({
+  catalog,
   gameState,
   onBuy,
   onSell,
   onOddJob,
 }) => {
-  const city = CITIES_BY_ID[gameState.currentCityId];
-  const stockIds = useMemo(() => getMarketStockIds(city), [city]);
+  const city = getCityById(catalog.cities, gameState.currentCityId) ?? catalog.cities[0];
+  const stockIds = useMemo(
+    () => (city ? getMarketStockIds(city, catalog.items) : []),
+    [city, catalog.items]
+  );
 
   const sellableItems = useMemo(() => {
+    if (!city) return [];
     return Object.entries(gameState.inventory)
-      .filter(([id, qty]) => qty > 0 && ITEMS[id] && !ITEMS[id].unlimited)
+      .filter(([id, qty]) => qty > 0 && catalog.items[id] && !catalog.items[id].unlimited)
       .map(([id, qty]) => ({
-        item: ITEMS[id],
+        item: catalog.items[id],
         qty,
-        sellPrice: getSellPrice(id, city, gameState.activePerks),
-        badge: getPriceBadge(id, city),
+        sellPrice: getSellPrice(id, city, catalog.items, gameState.activePerks),
+        badge: getPriceBadge(id, city, catalog.items),
       }))
       .sort((a, b) => b.sellPrice - a.sellPrice);
-  }, [gameState.inventory, city, gameState.activePerks]);
+  }, [gameState.inventory, city, catalog.items, gameState.activePerks]);
 
-  const cargoValue = useMemo(() => getTotalCargoValue(gameState), [gameState]);
+  const cargoValue = useMemo(
+    () => getTotalCargoValue(gameState, catalog),
+    [gameState, catalog]
+  );
   const needsEmergencyShift = gameState.money < 12 && cargoValue < 12;
+
+  if (!city) {
+    return (
+      <div className="bg-white border border-[#DDD8CE] rounded-xl p-6 text-xs text-[#6B675E]">
+        No locations configured. Add a location in the Admin tab.
+      </div>
+    );
+  }
 
   return (
     <div className="flex flex-col gap-4 h-full">
-      {/* Market Overview */}
       <div className="bg-white border border-[#DDD8CE] rounded-xl p-4">
         <div className="flex items-center justify-between gap-3">
           <div>
@@ -85,17 +100,22 @@ export const MarketPanel: React.FC<MarketPanelProps> = ({
         </div>
 
         <div className="divide-y divide-[#EFECE4]">
+          {stockIds.length === 0 && (
+            <div className="py-6 text-center text-xs text-[#6B675E]">
+              No goods stocked in {city.name}. Assign items to this location in Admin.
+            </div>
+          )}
           {stockIds.map((itemId) => {
-            const item = ITEMS[itemId];
-            const buyPrice = getBuyPrice(itemId, city, gameState.activePerks);
+            const item = catalog.items[itemId];
+            const buyPrice = getBuyPrice(itemId, city, catalog.items, gameState.activePerks);
             if (!item || buyPrice === null) return null;
-            const isSurplus = city.surplus.includes(itemId);
+            const isSurplus = city.surplus.includes(itemId) || item.locationId === city.id;
             const owned = gameState.inventory[itemId] ?? 0;
 
             return (
               <div key={itemId} className="py-2.5 flex items-center justify-between gap-3">
                 <div className="flex items-center gap-2.5 min-w-0">
-                  <ItemIcon itemId={itemId} size={16} />
+                  <ItemIcon itemId={itemId} item={item} size={16} />
                   <div className="min-w-0">
                     <div className="text-xs font-semibold text-[#1C1B18] truncate">
                       {item.name}
@@ -161,7 +181,7 @@ export const MarketPanel: React.FC<MarketPanelProps> = ({
               return (
                 <div key={item.id} className="py-2.5 flex items-center justify-between gap-3">
                   <div className="flex items-center gap-2.5 min-w-0">
-                    <ItemIcon itemId={item.id} size={16} />
+                    <ItemIcon itemId={item.id} item={item} size={16} />
                     <div className="min-w-0">
                       <div className="text-xs font-semibold text-[#1C1B18] truncate">
                         {item.name} <span className="font-mono-num text-[#6B675E]">×{qty}</span>

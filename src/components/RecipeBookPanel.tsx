@@ -1,11 +1,10 @@
 import React, { useMemo, useState } from 'react';
 import { BookOpen, Compass, ArrowRight, Lock } from 'lucide-react';
-import { ITEMS, TOTAL_DISCOVERABLE_COUNT } from '../data/items';
-import { RECIPES } from '../data/recipes';
-import { GameState } from '../types/game';
+import { GameCatalog, GameState } from '../types/game';
 import { ItemIcon } from './ItemIcon';
 
 interface RecipeBookPanelProps {
+  catalog: GameCatalog;
   gameState: GameState;
   onLoadRecipeOnWorkbench: (a: string, b: string) => void;
 }
@@ -13,41 +12,46 @@ interface RecipeBookPanelProps {
 type BookView = 'recipes' | 'hints' | 'encyclopedia';
 
 export const RecipeBookPanel: React.FC<RecipeBookPanelProps> = ({
+  catalog,
   gameState,
   onLoadRecipeOnWorkbench,
 }) => {
   const [view, setView] = useState<BookView>('recipes');
 
+  const totalDiscoverable = Object.keys(catalog.items).length;
+
   const discoveredRecipes = useMemo(
     () =>
-      RECIPES.filter((r) => gameState.discoveredRecipes.includes(r.id)).sort((a, b) =>
-        (ITEMS[a.result]?.name ?? '').localeCompare(ITEMS[b.result]?.name ?? '')
-      ),
-    [gameState.discoveredRecipes]
+      catalog.recipes
+        .filter((r) => gameState.discoveredRecipes.includes(r.id))
+        .sort((a, b) =>
+          (catalog.items[a.result]?.name ?? '').localeCompare(catalog.items[b.result]?.name ?? '')
+        ),
+    [catalog.recipes, catalog.items, gameState.discoveredRecipes]
   );
 
   const unlockedHintRecipes = useMemo(
     () =>
-      RECIPES.filter(
+      catalog.recipes.filter(
         (r) =>
           gameState.unlockedHints.includes(r.id) &&
           !gameState.discoveredRecipes.includes(r.id)
       ),
-    [gameState.unlockedHints, gameState.discoveredRecipes]
+    [catalog.recipes, gameState.unlockedHints, gameState.discoveredRecipes]
   );
 
   const allItemsSorted = useMemo(() => {
-    return Object.values(ITEMS).sort((a, b) => {
+    return Object.values(catalog.items).sort((a, b) => {
       const aDisc = gameState.discoveredItems.includes(a.id) ? 0 : 1;
       const bDisc = gameState.discoveredItems.includes(b.id) ? 0 : 1;
       if (aDisc !== bDisc) return aDisc - bDisc;
       return a.name.localeCompare(b.name);
     });
-  }, [gameState.discoveredItems]);
+  }, [catalog.items, gameState.discoveredItems]);
 
   const canCraftNow = (a: string, b: string) => {
-    const itemA = ITEMS[a];
-    const itemB = ITEMS[b];
+    const itemA = catalog.items[a];
+    const itemB = catalog.items[b];
     if (!itemA || !itemB) return false;
     if (a === b) {
       return itemA.unlimited || (gameState.inventory[a] ?? 0) >= 2;
@@ -64,8 +68,8 @@ export const RecipeBookPanel: React.FC<RecipeBookPanelProps> = ({
           <div>
             <h2 className="text-base font-bold text-[#1C1B18]">Recipe Book & Atlas Journal</h2>
             <p className="text-xs text-[#6B675E] mt-0.5">
-              {gameState.discoveredItems.length} of {TOTAL_DISCOVERABLE_COUNT} discoveries ·{' '}
-              {discoveredRecipes.length} of {RECIPES.length} combinations
+              {gameState.discoveredItems.length} of {totalDiscoverable} discoveries ·{' '}
+              {discoveredRecipes.length} of {catalog.recipes.length} combinations
             </p>
           </div>
           <BookOpen size={18} className="text-[#14532D] shrink-0" />
@@ -107,7 +111,7 @@ export const RecipeBookPanel: React.FC<RecipeBookPanelProps> = ({
               </div>
             ) : (
               discoveredRecipes.map((recipe) => {
-                const res = ITEMS[recipe.result];
+                const res = catalog.items[recipe.result];
                 const craftable = canCraftNow(recipe.a, recipe.b);
                 return (
                   <div
@@ -115,10 +119,10 @@ export const RecipeBookPanel: React.FC<RecipeBookPanelProps> = ({
                     className="py-2.5 flex items-center justify-between gap-3"
                   >
                     <div className="flex items-center gap-2.5 min-w-0">
-                      <ItemIcon itemId={recipe.result} size={16} />
+                      <ItemIcon itemId={recipe.result} item={res} size={16} />
                       <div className="min-w-0">
                         <div className="text-xs font-semibold text-[#1C1B18] truncate">
-                          {res?.name}
+                          {res?.name ?? recipe.result}
                           {recipe.resultCount && recipe.resultCount > 1
                             ? ` (×${recipe.resultCount})`
                             : ''}
@@ -156,13 +160,13 @@ export const RecipeBookPanel: React.FC<RecipeBookPanelProps> = ({
               </div>
             ) : (
               unlockedHintRecipes.map((recipe) => {
-                const res = ITEMS[recipe.result];
+                const res = catalog.items[recipe.result];
                 return (
                   <div key={recipe.id} className="py-2.5 flex items-center gap-2.5">
                     <Compass size={15} className="text-[#B45309] shrink-0" />
                     <div className="min-w-0">
                       <div className="text-xs font-semibold text-[#1C1B18]">
-                        Formula for {res?.name}
+                        Formula for {res?.name ?? recipe.result}
                       </div>
                       <div className="text-[11px] text-[#57534E]">{recipe.hint}</div>
                     </div>
@@ -180,7 +184,7 @@ export const RecipeBookPanel: React.FC<RecipeBookPanelProps> = ({
               return (
                 <div key={item.id} className="py-2.5 flex items-start gap-2.5">
                   {discovered ? (
-                    <ItemIcon itemId={item.id} size={15} />
+                    <ItemIcon itemId={item.id} item={item} size={15} />
                   ) : (
                     <span className="inline-flex items-center justify-center rounded-md border border-[#E6E2D8] bg-[#FAF9F6] text-[#A8A29E] w-[29px] h-[29px] shrink-0">
                       <Lock size={13} />
