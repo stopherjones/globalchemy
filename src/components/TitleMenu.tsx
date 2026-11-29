@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { Compass, Factory, MapPin, Award, Play, RotateCcw } from 'lucide-react';
+import bannerImg from '../assets/images/albion_craft_banner_1795956865900.jpg';
 
 interface TitleMenuProps {
   hasSavedGame: boolean;
@@ -21,7 +22,7 @@ export const TitleMenu: React.FC<TitleMenuProps> = ({
         <div className="lg:col-span-6 relative min-h-[260px] lg:min-h-full bg-[#ECEAE3]">
           {!imgFailed ? (
             <img
-              src="/src/assets/images/albion_craft_banner_1795956865900.jpg"
+              src={bannerImg}
               alt="British railway atlas, teapot, Victoria sponge cake, Sheffield butter knife, and elemental phials on oak workbench"
               referrerPolicy="no-referrer"
               onError={() => setImgFailed(true)}
